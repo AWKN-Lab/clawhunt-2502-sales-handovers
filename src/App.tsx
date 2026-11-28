@@ -9,7 +9,7 @@ import {
   Tooltip,
 } from 'tdesign-react';
 import type { Handover } from './types';
-import { CRM_SYNC_LABEL, STATUS_LABEL, SUPPLEMENT_FIELDS, missingFields, missingLabels, sortPendingHandovers, validateSupplementValues } from './types';
+import { CRM_SYNC_LABEL, STATUS_LABEL, SUPPLEMENT_FIELDS, missingFields, missingLabels, sortPendingHandovers, validateSupplementSubmit, validateSupplementValues } from './types';
 import { MOCK_HANDOVERS } from './mock/handovers';
 import SupplementForm, { ReturnReasonDialog } from './components/SupplementForm';
 
@@ -115,12 +115,22 @@ export default function App() {
     setSelectedId(null);
   };
 
-  const doSupplement = (h: Handover, values: Record<string, string>) => {
+  /**
+   * 补充资料提交（M7）：先过提交守卫（顾问身份、已退回状态、缺失字段填齐），
+   * 再过字段格式校验；任一项失败都直接返回 false，不写回、不改 status、不关表单。
+   * 返回 true 表示真正提交成功，调用方（表单）凭返回值决定是否显示成功提示。
+   */
+  const doSupplement = (h: Handover, values: Record<string, string>): boolean => {
+    const guardError = validateSupplementSubmit(role, h, values);
+    if (guardError) {
+      MessagePlugin.error(guardError);
+      return false;
+    }
     // 提交函数再次校验：非法值（NaN、非整数、不存在的日期）一律拒绝写入（M3）
     const errors = validateSupplementValues(values);
     if (Object.keys(errors).length > 0) {
       MessagePlugin.error('补充资料校验未通过，请检查所填内容');
-      return;
+      return false;
     }
     const patch: Partial<Handover> = {};
     if (values.plannedMoveInDate) patch.plannedMoveInDate = values.plannedMoveInDate.trim();
@@ -134,6 +144,7 @@ export default function App() {
       timeline: h.timeline.map((t) => (t.label === '补充' ? { ...t, time: '2026-11-28', done: true } : t)),
     });
     setSupplementId(null);
+    return true;
   };
 
   const renderRow = (h: Handover) => (

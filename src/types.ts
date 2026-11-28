@@ -114,6 +114,33 @@ export function validateSupplementValues(values: Record<string, string>): Partia
   return errors;
 }
 
+/**
+ * 补充资料提交守卫（M7）：doSupplement 提交前必须通过的三项检查。
+ * 返回 null 表示通过；否则返回错误原因，调用方须拒绝提交且不改变任何状态。
+ * 1. 当前角色须为顾问；2. 交接单状态须为已退回；3. 须填齐全部缺失字段
+ * （每个缺失 key 在 values 里须存在且去空格后非空；只看缺失字段，不看已齐全字段）。
+ * 注意：本函数只做守卫三项，不做字段格式校验（格式仍由 validateSupplementValues 负责）。
+ */
+export function validateSupplementSubmit(
+  role: string,
+  h: Handover,
+  values: Record<string, string>,
+): string | null {
+  if (role !== 'advisor') {
+    return '仅顾问可提交补充资料';
+  }
+  if (h.status !== 'returned') {
+    return '仅已退回的交接单可补充资料';
+  }
+  const missing = missingFields(h);
+  const unfilled = missing.filter((k) => !(values[k] ?? '').trim());
+  if (unfilled.length > 0) {
+    const labels = SUPPLEMENT_FIELDS.filter((f) => unfilled.includes(f.key)).map((f) => f.label);
+    return `缺失字段未填齐：${labels.join('、')}`;
+  }
+  return null;
+}
+
 export const CRM_SYNC_LABEL: Record<CrmSyncStatus, string> = {
   syncing: '同步中',
   synced: '已同步',

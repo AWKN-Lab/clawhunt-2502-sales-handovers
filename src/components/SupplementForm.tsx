@@ -7,7 +7,12 @@ interface Props {
   handover: Handover;
   visible: boolean;
   onClose: () => void;
-  onSubmit: (values: Record<string, string>) => void;
+  /**
+   * 提交回调：返回 true 表示提交真正成功，表单才显示成功提示并关闭；
+   * 返回 false / undefined（提交被守卫或格式校验拒绝）时不显示成功提示、不关闭。
+   * （M7：原来这里 onSubmit 后无条件 success + onClose，已改掉。）
+   */
+  onSubmit: (values: Record<string, string>) => boolean | void;
 }
 
 /**
@@ -50,9 +55,13 @@ export default function SupplementForm({ handover, visible, onClose, onSubmit }:
           theme="primary"
           disabled={hasEmpty || hasError}
           onClick={() => {
-            onSubmit(values);
-            MessagePlugin.success('补充资料已提交');
-            onClose();
+            // M7：只有 doSupplement 真正成功（返回 true）才显示成功提示并关闭；
+            // 守卫或格式校验失败时不显示成功提示、不关闭表单。
+            const ok = onSubmit(values);
+            if (ok) {
+              MessagePlugin.success('补充资料已提交');
+              onClose();
+            }
           }}
         >
           提交补充资料

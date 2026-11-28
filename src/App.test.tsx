@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import App from './App';
 import SupplementForm from './components/SupplementForm';
 import { MOCK_HANDOVERS } from './mock/handovers';
-import { sortPendingHandovers, validateSupplementValues } from './types';
+import { sortPendingHandovers, validateSupplementSubmit, validateSupplementValues } from './types';
 
 /**
  * ClawHunt #2502 验收标准组件测试
@@ -192,6 +192,89 @@ describe('M3 补充资料有效性', () => {
     });
     const updatedRow = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
     expect(within(updatedRow).getByText('待领取')).toBeInTheDocument();
+  });
+});
+
+describe('M7 补充资料提交守卫（纯函数 validateSupplementSubmit）', () => {
+  // 0003 已退回单，唯一缺失字段是现场对接人；0001 待领取单，缺失计划入驻日期与门禁卡数量
+  const returned = MOCK_HANDOVERS[2];
+  const pendingMultiMissing = { ...MOCK_HANDOVERS[0], status: 'returned' as const };
+
+  it('非顾问角色提交被拒，会员经理 / 会所负责人均不通过，顾问通过', () => {
+    const values = { onsiteContact: '刘测试' };
+    expect(validateSupplementSubmit('manager', returned, values)).toMatch('仅顾问');
+    expect(validateSupplementSubmit('club', returned, values)).toMatch('仅顾问');
+    expect(validateSupplementSubmit('advisor', returned, values)).toBeNull();
+  });
+
+  it('非已退回状态提交被拒（待领取 / 已领取单）', () => {
+    expect(validateSupplementSubmit('advisor', MOCK_HANDOVERS[1], {})).toMatch('仅已退回');
+    expect(validateSupplementSubmit('advisor', MOCK_HANDOVERS[3], {})).toMatch('仅已退回');
+    expect(validateSupplementSubmit('advisor', returned, { onsiteContact: '刘测试' })).toBeNull();
+  });
+
+  it('缺失字段未填齐被拒：缺 key、空串、全空格、只填一半', () => {
+    expect(validateSupplementSubmit('advisor', returned, {})).toMatch('缺失字段未填齐');
+    expect(validateSupplementSubmit('advisor', returned, { onsiteContact: '' })).toMatch('缺失字段未填齐');
+    expect(validateSupplementSubmit('advisor', returned, { onsiteContact: '   ' })).toMatch('缺失字段未填齐');
+    // 多缺失字段只填一半：报错须点名未填的门禁卡数量
+    expect(validateSupplementSubmit('advisor', pendingMultiMissing, { plannedMoveInDate: '2026-12-15' })).toMatch('门禁卡数量');
+    expect(validateSupplementSubmit('advisor', pendingMultiMissing, { plannedMoveInDate: '2026-12-15', accessCardCount: '6' })).toBeNull();
+  });
+
+  it('缺失字段填齐则通过；已齐全字段不要求填（空串也不拦）', () => {
+    expect(validateSupplementSubmit('advisor', returned, { onsiteContact: '刘测试' })).toBeNull();
+    expect(validateSupplementSubmit('advisor', returned, { onsiteContact: '刘测试', plannedMoveInDate: '' })).toBeNull();
+  });
+});
+
+describe('M7 提交守卫失败不改状态（App 流程）', () => {
+  it('非顾问角色提交被拒：表单不关闭、状态仍为已退回、字段未写入、无新增成功提示', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText('顾问视角'));
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
+    fireEvent.click(within(row).getByText('补充资料'));
+    const form = await screen.findByTestId('supplement-form');
+    // 提交中途切换为会员经理视角：表单仍挂载，但 doSupplement 的角色守卫应拒绝
+    fireEvent.click(screen.getByText('会员经理视角'));
+    expect(screen.getByTestId('supplement-form')).toBeInTheDocument();
+    fireEvent.change(within(form).getByPlaceholderText('请填写现场对接人'), { target: { value: '刘测试' } });
+    const successBefore = screen.queryAllByText('补充资料已提交').length;
+    fireEvent.click(within(form).getByText('提交补充资料'));
+    // 守卫报错提示出现（证明真正走到了 doSupplement 的新守卫逻辑）
+    await screen.findByText('仅顾问可提交补充资料');
+    // 表单不关闭、无新增成功提示
+    expect(screen.getByTestId('supplement-form')).toBeInTheDocument();
+    expect(screen.queryAllByText('补充资料已提交').length).toBe(successBefore);
+    // 回到顾问视角：状态仍为已退回；重新打开表单，现场对接人仍是缺失字段（证明值未被写入）
+    fireEvent.click(within(form).getByText('取消'));
+    fireEvent.click(screen.getByText('顾问视角'));
+    const rowAgain = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
+    expect(within(rowAgain).getByText('已退回')).toBeInTheDocument();
+    fireEvent.click(within(rowAgain).getByText('补充资料'));
+    const formAgain = await screen.findByTestId('supplement-form');
+    expect(within(formAgain).getByPlaceholderText('请填写现场对接人')).toBeInTheDocument();
+  });
+
+  // 注：缺失字段未填齐的反例无法经 UI 点击走到 doSupplement——表单在字段未填满时
+  // 提交按钮即为禁用态，实测 fireEvent.click 也不会触发 onClick（与浏览器行为一致）。
+  // 因此该分支由上面的纯函数测试直接覆盖（缺 key / 空串 / 全空格 / 只填一半），
+  // 而“守卫失败不改状态、不关表单、无成功提示”的端到端路径由上一条角色守卫
+  // 流程测试覆盖——三项检查在 doSupplement 里共用同一条失败返回路径。
+
+  it('守卫通过时显示成功提示并关闭表单（正向对照）', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText('顾问视角'));
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
+    fireEvent.click(within(row).getByText('补充资料'));
+    const form = await screen.findByTestId('supplement-form');
+    fireEvent.change(within(form).getByPlaceholderText('请填写现场对接人'), { target: { value: '刘测试' } });
+    const successBefore = screen.queryAllByText('补充资料已提交').length;
+    fireEvent.click(within(form).getByText('提交补充资料'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('supplement-form')).not.toBeInTheDocument();
+    });
+    expect(screen.queryAllByText('补充资料已提交').length).toBe(successBefore + 1);
   });
 });
 
