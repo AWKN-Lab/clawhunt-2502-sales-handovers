@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
+import SupplementForm from './components/SupplementForm';
+import { MOCK_HANDOVERS } from './mock/handovers';
+import { sortPendingHandovers, validateSupplementValues } from './types';
 
 /**
  * ClawHunt #2502 验收标准组件测试
@@ -86,5 +89,126 @@ describe('AC3 urgent 排序（列表级）', () => {
     const rows = screen.getAllByTestId(/^handover-row-/);
     expect(rows[0]).toHaveAttribute('data-testid', 'handover-row-a1b2c3d4-0001-4000-8000-000000000001');
     expect(within(rows[0]).getByText('urgent 紧急')).toBeInTheDocument();
+  });
+});
+
+describe('M1 角色与状态权限', () => {
+  it('顾问视角打开抽屉：无领取 / 退回按钮，显示受限提示', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText('顾问视角'));
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0001-4000-8000-000000000001');
+    fireEvent.click(row);
+    await screen.findByTestId('operate-restricted');
+    expect(screen.queryByTestId('claim-btn-wrap')).not.toBeInTheDocument();
+    expect(screen.queryByText('退回补充')).not.toBeInTheDocument();
+  });
+
+  it('会员经理打开已领取单：无领取 / 退回按钮，显示受限提示', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText('我已领取'));
+    const row = await screen.findByTestId('handover-row-a1b2c3d4-0004-4000-8000-000000000004');
+    fireEvent.click(row);
+    await screen.findByTestId('operate-restricted');
+    expect(screen.queryByTestId('claim-btn-wrap')).not.toBeInTheDocument();
+    expect(screen.queryByText('退回补充')).not.toBeInTheDocument();
+  });
+
+  it('会员经理打开待领取单：领取 / 退回按钮正常出现', async () => {
+    render(<App />);
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0002-4000-8000-000000000002');
+    fireEvent.click(row);
+    await screen.findByTestId('claim-btn-wrap');
+    expect(screen.getByText('退回补充')).toBeInTheDocument();
+  });
+});
+
+describe('M2 退回原因去空格计数', () => {
+  it('10 个空格计 0 字无法提交，9 字无法提交', async () => {
+    render(<App />);
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0002-4000-8000-000000000002');
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByText('退回补充'));
+    const dialog = await screen.findByTestId('return-dialog');
+    const input = within(dialog).getByPlaceholderText('请填写退回原因，不少于 10 字');
+    const submit = within(dialog).getByText('提交退回');
+    // 10 个空格：去空格后 0 字，无法提交
+    fireEvent.change(input, { target: { value: '          ' } });
+    expect(within(dialog).getByTestId('return-reason-count')).toHaveTextContent('已输入 0 字');
+    expect(submit.closest('[disabled]')).not.toBeNull();
+    // 9 字：无法提交
+    fireEvent.change(input, { target: { value: '资料不全请补充完整' } });
+    expect(within(dialog).getByTestId('return-reason-count')).toHaveTextContent('已输入 9 字');
+    expect(within(dialog).getByText('提交退回').closest('[disabled]')).not.toBeNull();
+  });
+});
+
+describe('M3 补充资料有效性', () => {
+  it('validateSupplementValues：非法文本、非整数、不存在的日期均报错', () => {
+    expect(validateSupplementValues({ moveInHeadcount: 'abc' }).moveInHeadcount).toBeTruthy();
+    expect(validateSupplementValues({ moveInHeadcount: '12.5' }).moveInHeadcount).toBeTruthy();
+    expect(validateSupplementValues({ accessCardCount: 'NaN' }).accessCardCount).toBeTruthy();
+    expect(validateSupplementValues({ plannedMoveInDate: '2026-13-40' }).plannedMoveInDate).toBeTruthy();
+    expect(validateSupplementValues({ plannedMoveInDate: '2026-02-30' }).plannedMoveInDate).toBeTruthy();
+    expect(validateSupplementValues({ plannedMoveInDate: '2026-12-15', moveInHeadcount: '12', accessCardCount: '6' })).toEqual({});
+  });
+
+  it('表单：非法值显示错误并禁用提交，合法值可提交', async () => {
+    const onSubmit = vi.fn();
+    const handover = { ...MOCK_HANDOVERS[0], moveInHeadcount: null };
+    render(<SupplementForm handover={handover} visible onClose={() => {}} onSubmit={onSubmit} />);
+    const form = screen.getByTestId('supplement-form');
+    const submit = within(form).getByText('提交补充资料');
+    // 入驻人数填非法文本：报错且无法提交
+    fireEvent.change(within(form).getByPlaceholderText('请填写入驻人数'), { target: { value: 'abc' } });
+    expect(await within(form).findByTestId('supplement-error-moveInHeadcount')).toHaveTextContent('入驻人数须为正整数');
+    expect(submit.closest('[disabled]')).not.toBeNull();
+    // 日期填不存在的日期：报错
+    fireEvent.change(within(form).getByPlaceholderText('请填写计划入驻日期'), { target: { value: '2026-13-40' } });
+    expect(await within(form).findByTestId('supplement-error-plannedMoveInDate')).toBeInTheDocument();
+    // 全部改合法：可提交
+    fireEvent.change(within(form).getByPlaceholderText('请填写入驻人数'), { target: { value: '12' } });
+    fireEvent.change(within(form).getByPlaceholderText('请填写计划入驻日期'), { target: { value: '2026-12-15' } });
+    fireEvent.change(within(form).getByPlaceholderText('请填写门禁卡数量'), { target: { value: '6' } });
+    await waitFor(() => {
+      expect(within(form).queryByTestId('supplement-error-moveInHeadcount')).not.toBeInTheDocument();
+    });
+    expect(within(form).getByText('提交补充资料').closest('[disabled]')).toBeNull();
+    fireEvent.click(within(form).getByText('提交补充资料'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ moveInHeadcount: '12', plannedMoveInDate: '2026-12-15', accessCardCount: '6' }),
+    );
+  });
+
+  it('已退回单补充合法资料后状态回到待领取', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText('顾问视角'));
+    const row = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
+    fireEvent.click(within(row).getByText('补充资料'));
+    const form = await screen.findByTestId('supplement-form');
+    fireEvent.change(within(form).getByPlaceholderText('请填写现场对接人'), { target: { value: '刘测试' } });
+    fireEvent.click(within(form).getByText('提交补充资料'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('supplement-form')).not.toBeInTheDocument();
+    });
+    const updatedRow = screen.getByTestId('handover-row-a1b2c3d4-0003-4000-8000-000000000003');
+    expect(within(updatedRow).getByText('待领取')).toBeInTheDocument();
+  });
+});
+
+describe('M4 urgent 排序（打乱输入顺序）', () => {
+  it('输入顺序打乱后 urgent 仍排首位，同级按等待时长倒序', () => {
+    // 故意打乱：普通单在前、urgent 单在后，且混入已领取 / 已退回单
+    const shuffled = [MOCK_HANDOVERS[1], MOCK_HANDOVERS[3], MOCK_HANDOVERS[0], MOCK_HANDOVERS[2]];
+    const sorted = sortPendingHandovers(shuffled);
+    expect(sorted.map((h) => h.id)).toEqual([
+      'a1b2c3d4-0001-4000-8000-000000000001',
+      'a1b2c3d4-0002-4000-8000-000000000002',
+    ]);
+    // 同为普通单时等待时长长的在前（输入顺序反过来仍成立）
+    const normals = [
+      { ...MOCK_HANDOVERS[1], id: 'n-short', waitingHours: 5 },
+      { ...MOCK_HANDOVERS[1], id: 'n-long', waitingHours: 40 },
+    ];
+    expect(sortPendingHandovers(normals).map((h) => h.id)).toEqual(['n-long', 'n-short']);
   });
 });

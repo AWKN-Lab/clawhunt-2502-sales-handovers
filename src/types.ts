@@ -60,6 +60,60 @@ export function missingLabels(h: Handover): string[] {
   return SUPPLEMENT_FIELDS.filter((f) => keys.includes(f.key)).map((f) => f.label);
 }
 
+/**
+ * 待领取列表排序：urgent 置顶，同紧急程度按等待时长倒序。
+ * 独立成函数，便于用打乱顺序的输入做单元测试（M4）。
+ */
+export function sortPendingHandovers(list: Handover[]): Handover[] {
+  return [...list]
+    .filter((h) => h.status === 'pending')
+    .sort((a, b) => {
+      if (a.urgency !== b.urgency) return a.urgency === 'urgent' ? -1 : 1;
+      return b.waitingHours - a.waitingHours;
+    });
+}
+
+/** 严格的 YYYY-MM-DD 日期校验（拒绝 2026-13-40、2026-02-30 这类不存在的日期） */
+export function isValidDateString(v: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.trim());
+  if (!m) return false;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]);
+}
+
+/** 正整数校验（拒绝 "abc"、"12.5"、"" 等直接调 Number() 会出 NaN 或非整数的值） */
+export function isValidPositiveInt(v: string): boolean {
+  const t = v.trim();
+  if (!/^\d+$/.test(t)) return false;
+  const n = Number(t);
+  return Number.isInteger(n) && n >= 1;
+}
+
+/**
+ * 校验补充资料提交值：只校验本次提交的字段。
+ * 返回 {字段 key: 错误提示}，空对象表示全部合法。
+ * 非空字符串字段（现场对接人、特殊约定）只要求去空格后非空。
+ */
+export function validateSupplementValues(values: Record<string, string>): Partial<Record<SupplementFieldKey, string>> {
+  const errors: Partial<Record<SupplementFieldKey, string>> = {};
+  if (values.plannedMoveInDate !== undefined && values.plannedMoveInDate.trim() !== '' && !isValidDateString(values.plannedMoveInDate)) {
+    errors.plannedMoveInDate = '计划入驻日期格式应为 YYYY-MM-DD 且为真实日期';
+  }
+  if (values.onsiteContact !== undefined && values.onsiteContact.trim() === '') {
+    errors.onsiteContact = '现场对接人不能为空';
+  }
+  if (values.moveInHeadcount !== undefined && values.moveInHeadcount.trim() !== '' && !isValidPositiveInt(values.moveInHeadcount)) {
+    errors.moveInHeadcount = '入驻人数须为正整数';
+  }
+  if (values.accessCardCount !== undefined && values.accessCardCount.trim() !== '' && !isValidPositiveInt(values.accessCardCount)) {
+    errors.accessCardCount = '门禁卡数量须为正整数';
+  }
+  if (values.specialTerms !== undefined && values.specialTerms.trim() === '') {
+    errors.specialTerms = '特殊约定不能为空';
+  }
+  return errors;
+}
+
 export const CRM_SYNC_LABEL: Record<CrmSyncStatus, string> = {
   syncing: '同步中',
   synced: '已同步',

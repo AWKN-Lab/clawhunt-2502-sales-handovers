@@ -9,7 +9,7 @@ import {
   Tooltip,
 } from 'tdesign-react';
 import type { Handover } from './types';
-import { CRM_SYNC_LABEL, STATUS_LABEL, SUPPLEMENT_FIELDS, missingFields, missingLabels } from './types';
+import { CRM_SYNC_LABEL, STATUS_LABEL, SUPPLEMENT_FIELDS, missingFields, missingLabels, sortPendingHandovers, validateSupplementValues } from './types';
 import { MOCK_HANDOVERS } from './mock/handovers';
 import SupplementForm, { ReturnReasonDialog } from './components/SupplementForm';
 
@@ -60,7 +60,7 @@ function Timeline({ h }: { h: Handover }) {
         ))}
       </ol>
       <p>
-        会员 CRM 同步状态：
+        会员 CRM 同步状态（mock 模拟展示，非真实同步结果）：
         <Tag theme={CRM_THEME[h.crmSync]}>{CRM_SYNC_LABEL[h.crmSync]}</Tag>
       </p>
     </div>
@@ -84,16 +84,15 @@ export default function App() {
   const update = (id: string, patch: Partial<Handover>) =>
     setHandovers((list) => list.map((h) => (h.id === id ? { ...h, ...patch, updated_at: new Date().toISOString() } : h)));
 
-  const pending = handovers
-    .filter((h) => h.status === 'pending')
-    .sort((a, b) => {
-      if (a.urgency !== b.urgency) return a.urgency === 'urgent' ? -1 : 1;
-      return b.waitingHours - a.waitingHours;
-    });
+  const pending = sortPendingHandovers(handovers);
   const claimed = handovers.filter((h) => h.status === 'claimed' || h.status === 'completed');
   const returned = handovers.filter((h) => h.status === 'returned');
 
+  /** 仅会员经理可对「待领取」单执行领取 / 退回（M1：入口与处理函数双重限制） */
+  const canOperate = (h: Handover) => role === 'manager' && h.status === 'pending';
+
   const claim = (h: Handover) => {
+    if (!canOperate(h)) return;
     if (missingFields(h).length > 0) return;
     update(h.id, {
       status: 'claimed',
@@ -104,9 +103,12 @@ export default function App() {
   };
 
   const doReturn = (h: Handover, reason: string) => {
+    if (!canOperate(h)) return;
+    // 提交函数再次校验：去空格后不少于 10 字（M2）
+    if (reason.trim().length < 10) return;
     update(h.id, {
       status: 'returned',
-      returnReason: reason,
+      returnReason: reason.trim(),
       timeline: h.timeline.map((t) => (t.label === '退回' ? { ...t, time: '2026-11-28', done: true } : t)),
     });
     MessagePlugin.success('已退回补充');
@@ -114,12 +116,18 @@ export default function App() {
   };
 
   const doSupplement = (h: Handover, values: Record<string, string>) => {
+    // 提交函数再次校验：非法值（NaN、非整数、不存在的日期）一律拒绝写入（M3）
+    const errors = validateSupplementValues(values);
+    if (Object.keys(errors).length > 0) {
+      MessagePlugin.error('补充资料校验未通过，请检查所填内容');
+      return;
+    }
     const patch: Partial<Handover> = {};
-    if (values.plannedMoveInDate) patch.plannedMoveInDate = values.plannedMoveInDate;
-    if (values.onsiteContact) patch.onsiteContact = values.onsiteContact;
-    if (values.moveInHeadcount) patch.moveInHeadcount = Number(values.moveInHeadcount);
-    if (values.accessCardCount) patch.accessCardCount = Number(values.accessCardCount);
-    if (values.specialTerms) patch.specialTerms = values.specialTerms;
+    if (values.plannedMoveInDate) patch.plannedMoveInDate = values.plannedMoveInDate.trim();
+    if (values.onsiteContact) patch.onsiteContact = values.onsiteContact.trim();
+    if (values.moveInHeadcount) patch.moveInHeadcount = Number(values.moveInHeadcount.trim());
+    if (values.accessCardCount) patch.accessCardCount = Number(values.accessCardCount.trim());
+    if (values.specialTerms) patch.specialTerms = values.specialTerms.trim();
     update(h.id, {
       ...patch,
       status: 'pending',
@@ -232,24 +240,30 @@ export default function App() {
         size="medium"
         footer={
           selected ? (
-            <div style={{ display: 'flex', gap: 8 }}>
-              {(() => {
-                const missing = missingLabels(selected);
-                const disabled = missing.length > 0;
-                return (
-                  <Tooltip content={disabled ? `缺失项：${missing.join('、')}` : '资料齐全，可以领取'} placement="top">
-                    <span data-testid="claim-btn-wrap">
-                      <Button theme="primary" disabled={disabled} onClick={() => claim(selected)}>
-                        领取
-                      </Button>
-                    </span>
-                  </Tooltip>
-                );
-              })()}
-              <Button theme="danger" variant="outline" onClick={() => setReturnOpen(true)}>
-                退回补充
-              </Button>
-            </div>
+            canOperate(selected) ? (
+              <div style={{ display: 'flex', gap: 8 }}>
+                {(() => {
+                  const missing = missingLabels(selected);
+                  const disabled = missing.length > 0;
+                  return (
+                    <Tooltip content={disabled ? `缺失项：${missing.join('、')}` : '资料齐全，可以领取'} placement="top">
+                      <span data-testid="claim-btn-wrap">
+                        <Button theme="primary" disabled={disabled} onClick={() => claim(selected)}>
+                          领取
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  );
+                })()}
+                <Button theme="danger" variant="outline" onClick={() => setReturnOpen(true)}>
+                  退回补充
+                </Button>
+              </div>
+            ) : (
+              <p data-testid="operate-restricted" style={{ color: '#666', margin: 0 }}>
+                仅会员经理可对「待领取」交接单执行领取 / 退回（当前：{ROLE_LABEL[role]}视角，状态：{STATUS_LABEL[selected.status]}）。
+              </p>
+            )
           ) : null
         }
       >
@@ -266,7 +280,7 @@ export default function App() {
             <p>
               {selected.contractSummary}{' '}
               <a href={`/contracts/${selected.contractId}`} onClick={(e) => e.preventDefault()}>
-                查看合同详情（只读）
+                查看合同详情（mock 占位链接，不跳转）
               </a>
             </p>
             <h3>到访意向与顾虑标签</h3>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Input, MessagePlugin, Textarea } from 'tdesign-react';
-import type { Handover } from '../types';
-import { SUPPLEMENT_FIELDS, missingFields, missingLabels } from '../types';
+import type { Handover, SupplementFieldKey } from '../types';
+import { SUPPLEMENT_FIELDS, missingFields, missingLabels, validateSupplementValues } from '../types';
 
 interface Props {
   handover: Handover;
@@ -21,6 +21,10 @@ export default function SupplementForm({ handover, visible, onClose, onSubmit }:
   if (!visible) return null;
 
   const fields = SUPPLEMENT_FIELDS.filter((f) => missing.includes(f.key));
+  // M3：逐字段校验（日期须为真实日期，人数 / 门禁卡数量须为正整数），非法值禁止提交
+  const errors = validateSupplementValues(values);
+  const hasEmpty = fields.some((f) => !(values[f.key] ?? '').trim());
+  const hasError = Object.keys(errors).length > 0;
 
   return (
     <div data-testid="supplement-form" style={{ border: '1px solid #d9d9d9', borderRadius: 8, padding: 16, marginTop: 12 }}>
@@ -34,12 +38,17 @@ export default function SupplementForm({ handover, visible, onClose, onSubmit }:
             onChange={(v) => setValues((s) => ({ ...s, [f.key]: v as string }))}
             placeholder={`请填写${f.label}`}
           />
+          {errors[f.key as SupplementFieldKey] && (
+            <p data-testid={`supplement-error-${f.key}`} style={{ color: '#d54941', margin: '4px 0 0' }}>
+              {errors[f.key as SupplementFieldKey]}
+            </p>
+          )}
         </div>
       ))}
       <div style={{ display: 'flex', gap: 8 }}>
         <Button
           theme="primary"
-          disabled={fields.some((f) => !(values[f.key] ?? '').trim())}
+          disabled={hasEmpty || hasError}
           onClick={() => {
             onSubmit(values);
             MessagePlugin.success('补充资料已提交');
@@ -67,7 +76,9 @@ export function ReturnReasonDialog({
 }) {
   const [reason, setReason] = useState('');
   if (!visible) return null;
-  const tooShort = reason.length > 0 && reason.length < 10;
+  // M2：去空格后计数，10 个空格计为 0 字，无法提交
+  const trimmedLength = reason.trim().length;
+  const tooShort = reason.length > 0 && trimmedLength < 10;
   return (
     <div data-testid="return-dialog" style={{ border: '1px solid #d9d9d9', borderRadius: 8, padding: 16, marginTop: 12 }}>
       <h3>退回补充</h3>
@@ -78,14 +89,14 @@ export function ReturnReasonDialog({
         placeholder="请填写退回原因，不少于 10 字"
         autosize={{ minRows: 3 }}
       />
-      <p data-testid="return-reason-count">已输入 {reason.length} 字</p>
+      <p data-testid="return-reason-count">已输入 {trimmedLength} 字</p>
       {tooShort && <p style={{ color: '#d54941' }}>退回原因少于 10 字，无法提交</p>}
       <div style={{ display: 'flex', gap: 8 }}>
         <Button
           theme="danger"
-          disabled={reason.length < 10}
+          disabled={trimmedLength < 10}
           onClick={() => {
-            onSubmit(reason);
+            onSubmit(reason.trim());
             onClose();
           }}
         >
